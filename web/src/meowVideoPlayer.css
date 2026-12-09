@@ -1,0 +1,410 @@
+/* MeowTV-style player chrome for the MeowTV provider. Dark glass bars, warm
+   orange accent, hover-expanding volume slider — the same visual language as
+   meowtv.ru (brand hsl(28 100% 58%), near-black background, 1rem radii). */
+
+.mp {
+  --mp-accent: hsl(28 100% 58%);
+  --mp-accent-soft: hsl(28 100% 58% / .22);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  color: #fff;
+  font-family: 'Space Grotesk', system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mp-video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  cursor: pointer;
+}
+
+.mp[data-fullscreen='true'] .mp-video { object-fit: contain; }
+
+.mp:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  background: #000;
+}
+
+.mp-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, hsl(0 0% 0% / .72) 0%, hsl(0 0% 0% / 0) 22%),
+    linear-gradient(0deg, hsl(0 0% 0% / .88) 0%, hsl(0 0% 0% / .35) 18%, hsl(0 0% 0% / 0) 34%);
+  opacity: 1;
+  transition: opacity .24s ease;
+}
+
+.mp:not(.mp-controls-visible) .mp-scrim { opacity: 0; }
+.mp:not(.mp-controls-visible) .mp-video { cursor: none; }
+.mp:not(.mp-controls-visible) .mp-top,
+.mp:not(.mp-controls-visible) .mp-bottom { opacity: 0; pointer-events: none; }
+
+.mp-top {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 18px;
+  transition: opacity .24s ease;
+}
+
+.mp-back {
+  flex: 0 0 auto;
+  background: hsl(0 0% 100% / .1);
+  backdrop-filter: blur(6px);
+}
+
+.mp-titles {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.mp-titles strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 15px/1.2 'Space Grotesk', sans-serif;
+  letter-spacing: .1px;
+  text-shadow: 0 1px 12px hsl(0 0% 0% / .6);
+}
+
+.mp-titles span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: hsl(0 0% 100% / .62);
+  font-size: 10px;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+}
+
+.mp-center {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 12px;
+  text-align: center;
+  color: hsl(0 0% 100% / .82);
+  font-size: 12px;
+  letter-spacing: .4px;
+  pointer-events: none;
+}
+
+.mp-center.mp-failure { color: #ffd9d9; padding: 0 24px; }
+.mp-center.mp-failure strong { font-size: 15px; }
+.mp-center.mp-failure span { max-width: 46ch; color: hsl(0 0% 100% / .66); line-height: 1.5; }
+
+.mp-spin { animation: mp-spin 1s linear infinite; color: var(--mp-accent); }
+@keyframes mp-spin { to { transform: rotate(360deg); } }
+
+.mp-big-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 76px;
+  height: 76px;
+  display: grid;
+  place-items: center;
+  border: 1px solid hsl(0 0% 100% / .22);
+  border-radius: 50%;
+  background: hsl(0 0% 0% / .46);
+  color: #fff;
+  cursor: pointer;
+  backdrop-filter: blur(10px);
+  transition: transform .18s ease, background .18s ease, border-color .18s ease;
+}
+
+.mp-big-play:hover,
+.mp-big-play:focus-visible {
+  background: var(--mp-accent);
+  border-color: transparent;
+  color: hsl(0 0% 6%);
+  transform: translate(-50%, -50%) scale(1.05);
+  outline: none;
+}
+
+.mp-bottom {
+  position: absolute;
+  inset: auto 0 0;
+  display: grid;
+  gap: 6px;
+  padding: 4px 16px 12px;
+  transition: opacity .24s ease;
+}
+
+.mp-progress {
+  position: relative;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+  outline: none;
+}
+
+.mp-progress-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  overflow: visible;
+  border-radius: 999px;
+  background: hsl(0 0% 100% / .22);
+  transition: height .16s ease;
+}
+
+.mp-progress:hover .mp-progress-track,
+.mp-progress:focus-visible .mp-progress-track,
+.mp-scrubbing .mp-progress-track { height: 7px; }
+
+.mp-progress:focus-visible .mp-progress-track {
+  box-shadow: 0 0 0 2px hsl(0 0% 0% / .55), 0 0 0 4px var(--mp-accent-soft);
+}
+
+.mp-progress-buffered {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: hsl(0 0% 100% / .3);
+}
+
+.mp-progress-played {
+  position: absolute;
+  inset: 0 auto 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  border-radius: 999px;
+  background: var(--mp-accent);
+}
+
+.mp-progress-knob {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 8px hsl(0 0% 0% / .55);
+  transform: translateX(50%) scale(0);
+  transition: transform .14s ease;
+}
+
+.mp-progress:hover .mp-progress-knob,
+.mp-progress:focus-visible .mp-progress-knob,
+.mp-scrubbing .mp-progress-knob { transform: translateX(50%) scale(1); }
+
+.mp-progress-tip {
+  position: absolute;
+  bottom: 20px;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: hsl(0 0% 0% / .86);
+  border: 1px solid hsl(0 0% 100% / .14);
+  color: #fff;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .2px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.mp-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.mp-spacer { flex: 1 1 auto; }
+
+.mp-icon-btn {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: hsl(0 0% 100% / .88);
+  cursor: pointer;
+  transition: background .16s ease, color .16s ease;
+}
+
+.mp-icon-btn:hover,
+.mp-icon-btn:focus-visible {
+  background: hsl(0 0% 100% / .14);
+  color: #fff;
+  outline: none;
+}
+
+.mp-icon-btn.is-active { color: var(--mp-accent); background: hsl(0 0% 100% / .12); }
+
+.mp-primary { width: 44px; height: 44px; color: #fff; }
+.mp-primary:hover { color: var(--mp-accent); }
+
+.mp-volume {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+/* Matches meowtv's hover-expand volume: icon-only until hovered/focused. */
+.mp-volume-slider {
+  width: 0;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  appearance: none;
+  opacity: 0;
+  cursor: pointer;
+  transition: width .2s ease, opacity .2s ease, margin .2s ease;
+}
+
+.mp-volume:hover .mp-volume-slider,
+.mp-volume:focus-within .mp-volume-slider {
+  width: 86px;
+  margin: 0 8px 0 2px;
+  opacity: 1;
+}
+
+.mp-volume-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: hsl(0 0% 100% / .28);
+}
+.mp-volume-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #fff;
+}
+.mp-volume-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: hsl(0 0% 100% / .28);
+}
+.mp-volume-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+}
+.mp-volume-slider:focus-visible { outline: 2px solid var(--mp-accent); outline-offset: 3px; }
+
+.mp-time {
+  padding: 0 8px 0 6px;
+  color: hsl(0 0% 100% / .82);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .2px;
+  white-space: nowrap;
+}
+
+.mp-time em { color: hsl(0 0% 100% / .48); font-style: normal; }
+
+.mp-menu-wrap { position: relative; }
+
+.mp-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 12px);
+  width: 218px;
+  max-height: min(58vh, 360px);
+  overflow-y: auto;
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid hsl(0 0% 100% / .12);
+  border-radius: 16px;
+  background: hsl(0 0% 6% / .94);
+  box-shadow: 0 24px 60px hsl(0 0% 0% / .65);
+  backdrop-filter: blur(18px);
+}
+
+.mp-menu-group { display: grid; gap: 6px; }
+
+.mp-menu-title {
+  color: hsl(0 0% 100% / .48);
+  font-size: 9px;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+}
+
+.mp-menu-group > button,
+.mp-menu-chips > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: hsl(0 0% 100% / .84);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background .14s ease, color .14s ease;
+}
+
+.mp-menu-group > button:hover,
+.mp-menu-chips > button:hover { background: hsl(0 0% 100% / .1); color: #fff; }
+
+.mp-menu-group > button.is-selected,
+.mp-menu-chips > button.is-selected {
+  background: var(--mp-accent-soft);
+  color: #ffd9bd;
+  font-weight: 600;
+}
+
+.mp-menu-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mp-menu-chips > button { flex: 1 1 auto; justify-content: center; padding: 7px 8px; }
+
+@media (max-width: 720px) {
+  .mp-top { padding: 10px 12px; gap: 8px; }
+  .mp-titles strong { font-size: 13px; }
+  .mp-titles span { font-size: 9px; }
+  .mp-bottom { padding: 2px 8px 8px; }
+  .mp-row { gap: 0; }
+  .mp-icon-btn { width: 36px; height: 36px; }
+  .mp-primary { width: 40px; height: 40px; }
+  .mp-time { font-size: 11px; padding: 0 4px; }
+  .mp-big-play { width: 62px; height: 62px; }
+  .mp-menu { width: 190px; }
+}
+
+/* Touch devices: no hover affordance for the volume pop-out. */
+@media (hover: none) {
+  .mp-volume { display: none; }
+  .mp-pip { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mp-scrim,
+  .mp-top,
+  .mp-bottom,
+  .mp-progress-track,
+  .mp-progress-knob,
+  .mp-volume-slider,
+  .mp-big-play { transition: none; }
+  .mp-spin { animation-duration: 2.4s; }
+}

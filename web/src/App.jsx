@@ -23,6 +23,7 @@ import { fetchMeowStream } from './meowPlayer';
 import { useWatchlist } from './useWatchlist';
 import { useProviderPreferences } from './providerPrefs';
 import { ProviderSwitch } from './ProviderSwitch';
+import MeowVideoPlayer from './MeowVideoPlayer';
 import { useReveal } from './useReveal';
 import './auth.css';
 import './player.css';
@@ -459,6 +460,9 @@ export default function App() {
   const [playerVideoSrc, setPlayerVideoSrc] = useState('');
   const [playerVideoLoading, setPlayerVideoLoading] = useState(false);
   const [playerVideoError, setPlayerVideoError] = useState('');
+  // Live hls.js instance for the MeowTV player, so its chrome can read the
+  // quality ladder (the instance itself is still owned by App).
+  const [playerHls, setPlayerHls] = useState(null);
   const playerHistoryRef = useRef(false);
   const detailHistoryRef = useRef(false);
   const playerFrameWrapRef = useRef(null);
@@ -612,6 +616,9 @@ export default function App() {
         (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 
       if (event.key === 'Escape') {
+        // In fullscreen, Escape belongs to the browser: let it leave fullscreen
+        // instead of tearing down the whole player.
+        if (document.fullscreenElement) return;
         event.preventDefault();
         closePlayer();
         return;
@@ -679,12 +686,14 @@ export default function App() {
     const video = playerVideoRef.current;
     if (!playerVideoSrc || !video) return undefined;
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null; }
+    setPlayerHls(null);
     if (Hls.isSupported()) {
       const hls = new Hls();
       hls.loadSource(playerVideoSrc);
       hls.attachMedia(video);
       hlsRef.current = hls;
-      return () => { hls.destroy(); hlsRef.current = null; };
+      setPlayerHls(hls);
+      return () => { hls.destroy(); hlsRef.current = null; setPlayerHls(null); };
     }
     video.src = playerVideoSrc;
     return undefined;
@@ -2057,11 +2066,18 @@ useEffect(() => {
           </header>
                       <div className={`player-frame-wrap${playerAspectRatio === 'fill' ? ' player-frame-fill' : ''}`} ref={playerFrameWrapRef} style={playerAspectRatio === 'fill' ? { height: 'calc(100dvh - 150px)' } : { aspectRatio: playerAspectRatio }}>
             {playerProvider === 'meow' ? (
-              <>
-                {playerVideoLoading && <div className="player-frame-notice" role="status"><strong>Loading stream…</strong></div>}
-                {playerVideoError && <div className="player-frame-notice" role="status"><strong>{playerVideoError}</strong></div>}
-                {playerVideoSrc && <video ref={playerVideoRef} className="player-frame" controls autoPlay playsInline src={!Hls.isSupported() ? playerVideoSrc : undefined} />}
-              </>
+              <MeowVideoPlayer
+                videoRef={playerVideoRef}
+                nativeSrc={Hls.isSupported() ? '' : playerVideoSrc}
+                hls={playerHls}
+                title={selected.title || selected.name}
+                subtitle={selected.media_type === 'tv'
+                  ? `Season ${playerSeason} · Episode ${playerEpisode}`
+                  : providerLabel}
+                loading={playerVideoLoading}
+                error={playerVideoError}
+                onClose={closePlayer}
+              />
             ) : (
               <>
                 <iframe
