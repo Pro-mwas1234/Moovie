@@ -1,7 +1,7 @@
 const MEOW_ORIGIN = '/api/meow';
 const MEOW_REFERER = 'https://meowtv.ru/';
 
-function encodeHeaders(headers) {
+export function encodeMeowHeaders(headers) {
   try {
     const bytes = new TextEncoder().encode(JSON.stringify(headers || {}));
     let binary = '';
@@ -16,7 +16,7 @@ function encodeHeaders(headers) {
 // set from JS. Route playback through the same-origin proxy that adds them.
 export function meowProxiedUrl(url, headers) {
   if (!url) return '';
-  return `/api/hls?u=${encodeURIComponent(url)}&h=${encodeHeaders(headers)}`;
+  return `/api/hls?u=${encodeURIComponent(url)}&h=${encodeMeowHeaders(headers)}`;
 }
 
 export async function fetchMeowTicket() {

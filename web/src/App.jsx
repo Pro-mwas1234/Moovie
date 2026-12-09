@@ -3,7 +3,7 @@ import {
   Search, Film, Compass, Bookmark, UserRound, Play, Star, X, SlidersHorizontal, RefreshCw,
   Clapperboard, Sparkles, BookmarkCheck, LogOut, Mail, Lock,
   User, Chrome, LoaderCircle, CheckCircle2, PanelLeftClose, PanelLeftOpen,
-  Clock3, Heart, Trash2, Settings, Palette
+  Clock3, Heart, Trash2, Settings, Palette, Download
 } from 'lucide-react';
 import {
   onAuthStateChanged, createUserWithEmailAndPassword,
@@ -24,6 +24,8 @@ import { useWatchlist } from './useWatchlist';
 import { useProviderPreferences } from './providerPrefs';
 import { ProviderSwitch } from './ProviderSwitch';
 import MeowVideoPlayer from './MeowVideoPlayer';
+import DownloadsDock, { useDownloads } from './DownloadsDock';
+import { downloadKey, startDownload } from './downloads';
 import { useReveal } from './useReveal';
 import './auth.css';
 import './player.css';
@@ -477,6 +479,19 @@ export default function App() {
   const watchTimeSampleRef = useRef({ key: '', currentTime: 0, pendingSeconds: 0 });
   const selectedDetailRequestRef = useRef('');
   const playerOpenRequestRef = useRef(false);
+
+  const downloads = useDownloads();
+  const activeDownloadKey = selected
+    ? downloadKey({ id: selected.id, media_type: selected.media_type, season: playerSeason, episode: playerEpisode })
+    : '';
+  const activeDownload = downloads.find((job) => job.key === activeDownloadKey);
+
+  function handleDownload() {
+    if (!selected) return;
+    // Downloads always resolve the MeowTV stream for this title, whichever
+    // provider the player is currently using.
+    startDownload({ ...selected, season: playerSeason, episode: playerEpisode });
+  }
 
   const providerLabel = (PLAYER_PROVIDERS.find((provider) => provider.id === playerProvider) || PLAYER_PROVIDERS[0]).label;
   const playerSrc = selected
@@ -2108,7 +2123,23 @@ useEffect(() => {
           </div>
           <div className="player-footer">
             <span>MOOVIE PLAYER</span>
-            <a className="player-source-link" href={playerProvider === 'meow' ? (playerVideoSrc || '#') : playerSrc} target="_blank" rel="noreferrer noopener">OPEN IN NEW TAB ↗</a>
+            {playerProvider !== 'meow' && (
+              <a className="player-source-link" href={playerSrc} target="_blank" rel="noreferrer noopener">OPEN IN NEW TAB ↗</a>
+            )}
+            <button
+              type="button"
+              className={`player-download${activeDownload ? ` is-${activeDownload.state}` : ''}`}
+              onClick={handleDownload}
+              disabled={!selected || ['preparing', 'downloading'].includes(activeDownload?.state)}
+              title="Download from the MeowTV source"
+            >
+              <Download size={13} />
+              {activeDownload?.state === 'preparing' && 'PREPARING…'}
+              {activeDownload?.state === 'downloading' && (activeDownload.percent != null ? `${activeDownload.percent}%` : 'FETCHING…')}
+              {activeDownload?.state === 'done' && 'SAVED'}
+              {activeDownload?.state === 'failed' && 'RETRY'}
+              {(!activeDownload || activeDownload.state === 'handed-off') && 'DOWNLOAD'}
+            </button>
             <label className="player-aspect-control">
               <span>ASPECT</span>
               <select aria-label="Player aspect ratio" value={playerAspectRatio} onChange={(event) => setPlayerAspectRatio(event.target.value)}>
@@ -2123,6 +2154,8 @@ useEffect(() => {
           </div>
         </section>
       </div>}
+
+      <DownloadsDock hidden={playerOpen} />
 
       {authOpen && <div className="modal-backdrop auth-backdrop" onClick={() => { setAuthOpen(false); setAuthError(''); }}>
         <section className="auth-modal" onClick={(event) => event.stopPropagation()}>

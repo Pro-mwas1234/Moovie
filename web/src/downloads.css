@@ -1,0 +1,145 @@
+/* Downloads dock — fixed, small, only present while a job is running. */
+
+.dl-dock {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 40;
+  width: min(300px, calc(100vw - 32px));
+  max-height: min(46vh, 420px);
+  display: grid;
+  grid-template-rows: auto 1fr;
+  overflow: hidden;
+  border: 1px solid #39323d;
+  border-radius: 14px;
+  background: #151319f2;
+  box-shadow: 0 22px 60px #000b;
+  backdrop-filter: blur(14px);
+  color: #f2eff5;
+}
+
+.dl-dock-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 11px 13px;
+  border-bottom: 1px solid #2a252f;
+  color: #f5c518;
+}
+
+.dl-dock-head strong {
+  font: 600 10px 'Space Grotesk', sans-serif;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #f2eff5;
+}
+
+.dl-dock-head span {
+  margin-left: auto;
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #2a252f;
+  color: #d8d2de;
+  font-size: 10px;
+  text-align: center;
+}
+
+.dl-list {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  background: #2a252f;
+}
+
+.dl-item {
+  display: grid;
+  gap: 6px;
+  padding: 10px 13px;
+  background: #151319;
+  min-width: 0;
+}
+
+.dl-item-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.dl-title {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dl-item-top button {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #8f8996;
+  cursor: pointer;
+}
+
+.dl-item-top button:hover { background: #2a252f; color: #f2eff5; }
+
+.dl-item-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #99939f;
+  font-size: 10px;
+  letter-spacing: .4px;
+  line-height: 1.4;
+}
+
+.dl-item-state span { overflow: hidden; text-overflow: ellipsis; }
+
+.dl-done .dl-item-state { color: #7fd4a2; }
+.dl-failed .dl-item-state { color: #ff9b9b; }
+.dl-downloading .dl-item-state { color: #f5c518; }
+
+.dl-spin { animation: dl-spin 1s linear infinite; }
+@keyframes dl-spin { to { transform: rotate(360deg); } }
+
+.dl-bar {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #2f2a36;
+}
+
+.dl-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f5c518, #ffb020);
+  transition: width .3s ease;
+}
+
+/* Streamed responses have no Content-Length, so progress is indeterminate. */
+.dl-bar.is-indeterminate span {
+  width: 38%;
+  animation: dl-slide 1.25s ease-in-out infinite;
+}
+
+@keyframes dl-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(320%); }
+}
+
+@media (max-width: 560px) {
+  .dl-dock { right: 10px; bottom: 10px; left: 10px; width: auto; }
+}

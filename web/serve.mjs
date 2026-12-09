@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import https from 'node:https';
+import { spawn } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, 'dist');
@@ -141,7 +142,10 @@ function proxyStream(req, res) {
   }
 
   const headers = {
-    'user-agent': req.headers['user-agent'] || FALLBACK_UA,
+    // Always present a browser UA to the CDN: ffmpeg and other non-browser
+    // clients would otherwise leak Lavf/... and get a 403 even with the right
+    // Referer/Origin.
+    'user-agent': FALLBACK_UA,
     'accept': '*/*',
     'referer': MEOW_ORIGIN + '/',
     'origin': MEOW_ORIGIN,
@@ -173,36 +177,204 @@ function proxyStream(req, res) {
       return;
     }
 
-    const contentType = proxyRes.headers['content-type'] || '';
-    const looksLikePlaylist = /mpegurl/i.test(contentType) || /\.m3u8$/i.test(targetUrl.pathname);
     res.setHeader('Access-Control-Allow-Origin', '*');
 
-    if (looksLikePlaylist) {
-      const chunks = [];
-      proxyRes.on('data', (chunk) => chunks.push(chunk));
-      proxyRes.on('end', () => {
-        res.statusCode = status;
+    // MeowTV serves some media playlists from paths that carry no playlist
+    // marker (e.g. /seg/<token> with a generic content-type), so the body has
+    // to be sniffed. Passing such a playlist through unrewritten breaks every
+    // consumer: relative segment URIs would resolve against this proxy path.
+    res.on('drain', () => proxyRes.resume());
+  const chunks = [];
+    let mode = 'sniff';
+
+    const sendHeaders = (playlist) => {
+      res.statusCode = status;
+      if (playlist) {
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
         res.setHeader('Cache-Control', 'no-store');
-        res.end(rewritePlaylist(Buffer.concat(chunks).toString('utf8'), targetUrl, encodedHeaders));
-      });
-      proxyRes.on('error', () => { if (!res.headersSent) { res.statusCode = 502; res.end('Bad gateway'); } });
-      return;
-    }
+        return;
+      }
+      const contentType = proxyRes.headers['content-type'];
+      if (contentType) res.setHeader('Content-Type', contentType);
+      if (proxyRes.headers['content-range']) res.setHeader('Content-Range', proxyRes.headers['content-range']);
+      if (proxyRes.headers['accept-ranges']) res.setHeader('Accept-Ranges', proxyRes.headers['accept-ranges']);
+      res.setHeader('Cache-Control', 'public, max-age=600');
+    };
 
-    res.statusCode = status;
-    if (contentType) res.setHeader('Content-Type', contentType);
-    if (proxyRes.headers['content-length']) res.setHeader('Content-Length', proxyRes.headers['content-length']);
-    if (proxyRes.headers['content-range']) res.setHeader('Content-Range', proxyRes.headers['content-range']);
-    if (proxyRes.headers['accept-ranges']) res.setHeader('Accept-Ranges', proxyRes.headers['accept-ranges']);
-    res.setHeader('Cache-Control', 'public, max-age=600');
-    proxyRes.pipe(res);
+    proxyRes.on('data', (chunk) => {
+      if (mode === 'playlist') { chunks.push(chunk); return; }
+      if (mode === 'binary') { if (!res.write(chunk)) proxyRes.pause(); return; }
+
+      chunks.push(chunk);
+      const head = Buffer.concat(chunks).slice(0, 7).toString('latin1');
+      if (head.length < 7 && chunks.reduce((sum, part) => sum + part.length, 0) < 4096) return;
+
+      const playlist = head.startsWith('#EXTM3U');
+      mode = playlist ? 'playlist' : 'binary';
+      sendHeaders(playlist);
+      if (!playlist) {
+        res.write(Buffer.concat(chunks));
+        chunks.length = 0;
+      }
+    });
+
+    proxyRes.on('end', () => {
+      if (mode === 'sniff') {
+        // Body shorter than the sniff window (error pages, tiny responses).
+        const playlist = Buffer.concat(chunks).slice(0, 7).toString('latin1').startsWith('#EXTM3U');
+        mode = playlist ? 'playlist' : 'binary';
+        sendHeaders(playlist);
+        if (!playlist) { res.write(Buffer.concat(chunks)); chunks.length = 0; }
+      }
+      if (mode === 'playlist') {
+        res.end(rewritePlaylist(Buffer.concat(chunks).toString('utf8'), targetUrl, encodedHeaders));
+        return;
+      }
+      res.end();
+    });
+
+    proxyRes.on('error', () => { if (!res.headersSent) { res.statusCode = 502; res.end('Bad gateway'); } });
   });
 
   proxyReq.on('error', (err) => {
     if (!res.headersSent) { res.statusCode = 502; res.end('Bad gateway: ' + err.message); }
   });
   proxyReq.end();
+}
+
+// ---- Downloads -------------------------------------------------------------
+// Remux an HLS stream to a fragmented MP4 and pipe it straight to the browser.
+// Nothing is written to disk: the server only has ~3 GB free, and a finished
+// 1080p file would not fit. ffmpeg copies the streams (-c copy) so the cost is
+// bandwidth, not CPU.
+// Usage: /api/download/stream?u=<url>&h=<base64url headers>&n=<filename>
+
+const MAX_ACTIVE_DOWNLOADS = 3;
+let activeDownloads = 0;
+
+function safeFilename(name, fallback) {
+  const base = String(name || fallback || 'moovie-download')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 90) || 'moovie-download';
+  return base.toLowerCase().endsWith('.mp4') ? base : `${base}.mp4`;
+}
+
+function streamDownload(req, res) {
+  const reqUrl = new URL(req.url, 'http://localhost');
+  const target = reqUrl.searchParams.get('u');
+  const encodedHeaders = reqUrl.searchParams.get('h') || '';
+  const filename = safeFilename(reqUrl.searchParams.get('n'));
+
+  let targetUrl;
+  try { targetUrl = new URL(target); } catch { res.statusCode = 400; res.end('Bad stream url'); return; }
+  if (!/^https?:$/.test(targetUrl.protocol) || isPrivateHost(targetUrl.hostname)) {
+    res.statusCode = 403;
+    res.end('Stream host not allowed');
+    return;
+  }
+
+  if (activeDownloads >= MAX_ACTIVE_DOWNLOADS) {
+    res.statusCode = 429;
+    res.end('Too many downloads in progress');
+    return;
+  }
+
+  // ffmpeg is pointed at this same server's /api/hls proxy rather than the
+  // origin: the CDN only answers requests carrying the meowtv Referer/Origin,
+  // and ffmpeg's HLS demuxer does not forward custom headers to every segment
+  // request (they came back empty). The proxy adds them for every child request.
+  const proxyPath = `${STREAM_PREFIX}?u=${encodeURIComponent(targetUrl.toString())}&h=${encodeURIComponent(encodedHeaders)}`;
+  const inputUrl = `http://127.0.0.1:${PORT}${proxyPath}`;
+
+  const buildArgs = (useAdtsFilter) => [
+    '-hide_banner',
+    '-loglevel', 'error',
+    '-protocol_whitelist', 'http,https,tcp,tls,crypto,file',
+    '-extension_picky', '0',
+    '-allowed_extensions', 'ALL',
+    '-i', inputUrl,
+    '-c', 'copy',
+    ...(useAdtsFilter ? ['-bsf:a', 'aac_adtstoasc'] : []),
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+    '-f', 'mp4',
+    'pipe:1',
+  ];
+
+  activeDownloads += 1;
+  let settled = false;
+  let bytesSent = 0;
+  let child = null;
+  let adtsFilter = true;
+  let retried = false;
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    activeDownloads = Math.max(0, activeDownloads - 1);
+  };
+
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'video/mp4');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, '')}"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.on('drain', () => child?.stdout.resume());
+
+  const start = () => {
+    let stderrTail = '';
+    try {
+      child = spawn('ffmpeg', buildArgs(adtsFilter), { stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (error) {
+      finish();
+      res.statusCode = 500;
+      res.end('ffmpeg unavailable: ' + error.message);
+      return;
+    }
+
+    child.stdout.on('data', (chunk) => {
+      bytesSent += chunk.length;
+      if (!res.write(chunk)) child.stdout.pause();
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderrTail = (stderrTail + chunk.toString()).slice(-4000);
+    });
+
+    child.on('error', (error) => {
+      finish();
+      if (!bytesSent) { res.statusCode = 500; res.end('ffmpeg failed: ' + error.message); }
+      else res.destroy(error);
+    });
+
+    child.on('close', (code) => {
+      // An AAC-only bitstream filter breaks streams with other audio codecs.
+      // Nothing has been sent yet, so retry once without it.
+      if (!bytesSent && !retried && /aac_adtstoasc|bitstream filter|not supported by the bitstream/i.test(stderrTail)) {
+        retried = true;
+        adtsFilter = false;
+        start();
+        return;
+      }
+      finish();
+      if (!bytesSent) {
+        res.statusCode = 502;
+        res.end('Could not prepare the download. ' + stderrTail.split('\n').filter(Boolean).slice(-2).join(' '));
+        return;
+      }
+      if (code !== 0) console.warn('download ffmpeg exited with ' + code + ': ' + stderrTail.slice(-300));
+      res.end();
+    });
+  };
+
+  start();
+
+  const abort = () => {
+    finish();
+    if (child && !child.killed) child.kill('SIGKILL');
+  };
+  req.on('aborted', abort);
+  res.on('close', abort);
 }
 
 http.createServer((req, res) => {
@@ -222,6 +394,11 @@ http.createServer((req, res) => {
 
   if (urlPath === STREAM_PREFIX) {
     proxyStream(req, res);
+    return;
+  }
+
+  if (urlPath === '/api/download/stream') {
+    streamDownload(req, res);
     return;
   }
 

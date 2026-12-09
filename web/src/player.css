@@ -110,6 +110,28 @@
   color: #817b87;
   font-size: 9px;
 }
+.player-download {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid #39323d;
+  border-radius: 7px;
+  background: #211e26;
+  color: #f2eff5;
+  font: inherit;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: .8px;
+  cursor: pointer;
+  transition: border-color .18s, color .18s, background .18s;
+}
+.player-download:hover:not(:disabled) { border-color: #f5c518; color: #f5c518; }
+.player-download:focus-visible { outline: 2px solid #f5c518; outline-offset: 2px; }
+.player-download:disabled { cursor: progress; color: #f5c518; border-color: #4a3f22; }
+.player-download.is-done { color: #7fd4a2; border-color: #2f5540; }
+.player-download.is-failed { color: #ff9b9b; border-color: #5a2f2f; }
+
 .player-aspect-control {
   display: inline-flex;
   align-items: center;
