@@ -304,7 +304,7 @@ function PosterRow({ eyebrow, title, movies = [], onSelect, emptyMessage, onRefr
 function ProfileDashboard({ authUser, accountName, stats, recentlyWatched, topRatedTitles, onOpenTitle, onSignOut, onDeleteAccount, onClearGuestData, onSignIn, authError, authBusy, profileAvatar, profileNameDraft, onProfileNameChange, onSaveProfileName, profileSaveBusy, onChooseAvatar }) {
  return <section className="profile-page">
   <div className="profile-page-heading"><span className="eyebrow">YOUR MOOVIE SPACE</span><h1>Your profile.</h1><p>Your viewing history, taste profile and collection at a glance.</p></div>
-  <div className="profile-identity-card"><div className="profile-large-avatar">{profileAvatar || (accountName||'M').charAt(0).toUpperCase()}</div><div className="profile-identity-copy"><strong>{accountName}</strong><span>{authUser?.email||'Guest account · saved locally on this device'}</span><small>{authUser?'CLOUD-SYNCED ACCOUNT':'LOCAL GUEST PROFILE'}</small></div><div className="profile-avatar-picker" aria-label="Choose profile avatar">{['🎬','🍿','🎥','🌟','🦋','🐈','👾','🖤'].map((avatar)=><button type="button" key={avatar} className={profileAvatar===avatar?'active':''} onClick={()=>onChooseAvatar(avatar)} aria-label={'Choose '+avatar}>{avatar}</button>)}</div>{authUser&&<span className="profile-sync-indicator">SYNCED</span>}</div>
+  <div className="profile-identity-card"><div className="profile-large-avatar">{authUser?.photoURL ? <img src={authUser.photoURL} alt="" className="profile-large-avatar-photo" referrerPolicy="no-referrer" /> : (profileAvatar || (accountName||'M').charAt(0).toUpperCase())}</div><div className="profile-identity-copy"><strong>{accountName}</strong><span>{authUser?.email||'Guest account · saved locally on this device'}</span><small>{authUser?'CLOUD-SYNCED ACCOUNT':'LOCAL GUEST PROFILE'}</small></div><div className="profile-avatar-picker" aria-label="Choose profile avatar">{['🎬','🍿','🎥','🌟','🦋','🐈','👾','🖤'].map((avatar)=><button type="button" key={avatar} className={profileAvatar===avatar?'active':''} onClick={()=>onChooseAvatar(avatar)} aria-label={'Choose '+avatar}>{avatar}</button>)}</div>{authUser&&<span className="profile-sync-indicator">SYNCED</span>}</div>
   <div className="profile-stat-grid">
    <article className="profile-stat-card"><Clock3/><span>TRACKED WATCH TIME</span><strong>{stats.watchHours} hrs</strong><small>Time tracked during playback</small></article>
    <article className="profile-stat-card"><Film/><span>MOVIES COMPLETED</span><strong>{stats.moviesCompleted}</strong><small>Marked as completed</small></article>
@@ -349,7 +349,7 @@ function SettingsPage({ authUser, accountName, profileAvatar, profileNameDraft, 
         {settingsTab === 'profile' ? <section className="settings-panel settings-account-panel">
           <div className="settings-panel-heading"><span className="eyebrow">ACCOUNT</span><h2>Profile</h2><p>Manage your Moovie identity and account access.</p></div>
           <div className="settings-account-identity">
-            <div className="profile-large-avatar">{profileAvatar || (accountName || 'M').charAt(0).toUpperCase()}</div>
+            <div className="profile-large-avatar">{authUser?.photoURL ? <img src={authUser.photoURL} alt="" className="profile-large-avatar-photo" referrerPolicy="no-referrer" /> : (profileAvatar || (accountName || 'M').charAt(0).toUpperCase())}</div>
             <div className="profile-identity-copy"><strong>{accountName}</strong><span>{authUser?.email || 'Guest account'}</span><small>{authUser ? 'CLOUD-SYNCED ACCOUNT' : 'LOCAL GUEST PROFILE'}</small></div>
           </div>
           <div className="settings-avatar-picker" aria-label="Choose profile avatar">
@@ -459,6 +459,8 @@ export default function App() {
   const playerFrameRef = useRef(null);
   const detailPageRef = useRef(null);
   const mainRef = useRef(null);
+  const heroBannerRef = useRef(null);
+  const heroTouchStartRef = useRef(null);
   const lastProgressSaveRef = useRef({ key: '', bucket: -1 });
   const watchTimeSampleRef = useRef({ key: '', currentTime: 0, pendingSeconds: 0 });
   const selectedDetailRequestRef = useRef('');
@@ -1543,7 +1545,7 @@ useEffect(() => {
         </nav>
         <div className="sidebar-bottom">
           <button className="profile-chip profile-chip-button" onClick={() => { goToSection('Profile'); setQuery(''); }}>
-            <div className="avatar">{authUser ? accountInitial : 'M'}</div>
+            <div className="avatar">{authUser?.photoURL ? <img src={authUser.photoURL} alt="" className="avatar-photo" referrerPolicy="no-referrer" /> : (authUser ? accountInitial : 'M')}</div>
             <div><strong>{authUser ? accountName : 'Movie lover'}</strong><span>{authUser ? 'Signed in' : 'Guest account'}</span></div>
           </button>
         </div>
@@ -1551,9 +1553,9 @@ useEffect(() => {
 
       <main className="main-content" ref={mainRef}>
         <header className="topbar">
-          <div className="mobile-brand"><Clapperboard size={20} /> moovie<span>.</span></div>
+          <button className="mobile-brand" onClick={() => { goToSection('Home'); setQuery(''); }}><Clapperboard size={20} /> moovie<span>.</span></button>
           <div className="search-box"><Search size={18} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search movies, series..." /><kbd>⌘ K</kbd></div>
-          <button className="profile-button" aria-label="Open profile" onClick={() => { goToSection('Profile'); setQuery(''); }}><UserRound size={19} /></button>
+          <button className="profile-button" aria-label="Open profile" onClick={() => { goToSection('Profile'); setQuery(''); }}>{authUser?.photoURL ? <img src={authUser.photoURL} alt="" className="profile-button-avatar" referrerPolicy="no-referrer" /> : <UserRound size={19} />}</button>
         </header>
 
         {/* Keyed on the section so every navigation replays the entry animation. */}
@@ -1568,7 +1570,39 @@ useEffect(() => {
     item.status !== 'completed' && item.status !== 'dropped'
   );
   const genreIds=Array.isArray(featured.genre_ids)?featured.genre_ids:[],playerUrl=buildPlayerUrl(featured);
-  return <section className="hero-banner" aria-label="Featured trending titles">{featured.backdrop_path&&<img key={featured.backdrop_path} className="hero-backdrop" src={IMAGE_ROOT+'w1280'+featured.backdrop_path} alt=""/>}<div className="hero-shade"/><div className="hero-copy" key={`${featuredType}-${featured.id}`}><span className="hero-tag">FEATURED THIS WEEK</span><h2>{featuredTitle}</h2><div className="hero-meta hero-meta-redesign"><span className="hero-rating"><Star size={13} fill="currentColor"/> {Number(featured.vote_average||0).toFixed(1)}</span><span className="hero-status"><i/> {getFeaturedStatus(featured)}</span><span className="hero-meta-type">{featuredType==='tv'?'SERIES':'MOVIE'}</span></div><div className="hero-genres">{genreIds.slice(0,3).map(id=>GENRE_NAMES[id]?<span className="genre-pill" key={id}>{GENRE_NAMES[id]}</span>:null)}</div><p>{featured.overview||'Discover your next favourite story.'}</p><div className="hero-actions">{playerUrl&&<button className="hero-button" onClick={()=>openPlayer(featured)}><Play size={15} fill="currentColor"/> Watch Now</button>}<button className={`hero-add-button ${featuredSaved?'is-saved':''}`} onClick={()=>toggleWatchlist(featured)} aria-label={featuredSaved?'Remove featured title from watchlist':'Add featured title to watchlist'}>{featuredSaved?'✓':'＋'}</button><button className="hero-secondary hero-explore" onClick={()=>{setSimilarSource({...featured,media_type:featuredType});setQuery('');goToSection('Similar');}}>Explore More Like This</button></div></div>{movies.length>1&&<div className="hero-controls"><button className="hero-arrow" aria-label="Previous featured title" onClick={()=>setHeroIndex(current=>(current-1+movies.length)%movies.length)}>‹</button><div className="hero-dots" aria-label="Choose featured title">{movies.map((movie,index)=><button key={`${movie.media_type||'movie'}-${movie.id}`} className={`hero-dot ${index===heroIndex?'active':''}`} aria-label={`Show featured title ${index+1}`} aria-current={index===heroIndex?'true':undefined} onClick={()=>setHeroIndex(index)}/>)}</div><button className="hero-arrow" aria-label="Next featured title" onClick={()=>setHeroIndex(current=>(current+1)%movies.length)}>›</button></div>}</section>;
+  const advanceHero = (direction) => {
+    if (movies.length <= 1) return;
+    setHeroIndex((current) => (current + direction + movies.length) % movies.length);
+  };
+  const handleHeroTouchStart = (event) => {
+    heroTouchStartRef.current = event.touches?.[0]?.clientX ?? null;
+  };
+  const handleHeroTouchEnd = (event) => {
+    const startX = heroTouchStartRef.current;
+    heroTouchStartRef.current = null;
+    const endX = event.changedTouches?.[0]?.clientX;
+    if (startX == null || endX == null) return;
+    const delta = endX - startX;
+    if (Math.abs(delta) > 40) {
+      advanceHero(delta < 0 ? 1 : -1);
+      return;
+    }
+    // tap: far edges navigate
+    const rect = heroBannerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const x = endX - rect.left;
+    if (x > rect.width * 0.82) advanceHero(1);
+    else if (x < rect.width * 0.18) advanceHero(-1);
+  };
+  const handleHeroClick = (event) => {
+    if (event.target.closest('button, a, input')) return;
+    const rect = heroBannerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const x = event.clientX - rect.left;
+    if (x > rect.width * 0.82) advanceHero(1);
+    else if (x < rect.width * 0.18) advanceHero(-1);
+  };
+  return <section ref={heroBannerRef} className="hero-banner" aria-label="Featured trending titles" onTouchStart={handleHeroTouchStart} onTouchEnd={handleHeroTouchEnd} onClick={handleHeroClick}>{featured.backdrop_path&&<img key={featured.backdrop_path} className="hero-backdrop" src={IMAGE_ROOT+'w1280'+featured.backdrop_path} alt=""/>}<div className="hero-shade"/><div className="hero-copy" key={`${featuredType}-${featured.id}`}><span className="hero-tag">FEATURED THIS WEEK</span><h2>{featuredTitle}</h2><div className="hero-meta hero-meta-redesign"><span className="hero-rating"><Star size={13} fill="currentColor"/> {Number(featured.vote_average||0).toFixed(1)}</span><span className="hero-status"><i/> {getFeaturedStatus(featured)}</span><span className="hero-meta-type">{featuredType==='tv'?'SERIES':'MOVIE'}</span></div><div className="hero-genres">{genreIds.slice(0,3).map(id=>GENRE_NAMES[id]?<span className="genre-pill" key={id}>{GENRE_NAMES[id]}</span>:null)}</div><p>{featured.overview||'Discover your next favourite story.'}</p><div className="hero-actions">{playerUrl&&<button className="hero-button" onClick={()=>openPlayer(featured)}><Play size={15} fill="currentColor"/> Watch Now</button>}<button className={`hero-add-button ${featuredSaved?'is-saved':''}`} onClick={()=>toggleWatchlist(featured)} aria-label={featuredSaved?'Remove featured title from watchlist':'Add featured title to watchlist'}>{featuredSaved?'✓':'＋'}</button><button className="hero-secondary hero-explore" onClick={()=>{setSimilarSource({...featured,media_type:featuredType});setQuery('');goToSection('Similar');}}>Explore More Like This</button></div></div>{movies.length>1&&<div className="hero-controls"><button className="hero-arrow" aria-label="Previous featured title" onClick={()=>setHeroIndex(current=>(current-1+movies.length)%movies.length)}>‹</button><div className="hero-dots" aria-label="Choose featured title">{movies.map((movie,index)=><button key={`${movie.media_type||'movie'}-${movie.id}`} className={`hero-dot ${index===heroIndex?'active':''}`} aria-label={`Show featured title ${index+1}`} aria-current={index===heroIndex?'true':undefined} onClick={()=>setHeroIndex(index)}/>)}</div><button className="hero-arrow" aria-label="Next featured title" onClick={()=>setHeroIndex(current=>(current+1)%movies.length)}>›</button></div>}</section>;
 })()}
 
 
