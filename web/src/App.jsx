@@ -18,6 +18,8 @@ import {
 import { auth, db, googleProvider } from './firebase';
 import { authErrorMessage } from './messages';
 import { RATINGS_KEY, clearLocalLibraryBackup, getDocId, readRatings } from './library';
+import Hls from 'hls.js';
+import { fetchMeowStream } from './meowPlayer';
 import { useWatchlist } from './useWatchlist';
 import { useProviderPreferences } from './providerPrefs';
 import { ProviderSwitch } from './ProviderSwitch';
@@ -81,6 +83,7 @@ const VIDFAST_PLAYER_ROOT = 'https://vidfast.vc';
 const PLAYER_PROVIDERS = [
   { id: 'vidstuck', label: 'Vidstuck' },
   { id: 'vidfast', label: 'VidFast' },
+  { id: 'meow', label: 'MeowTV' },
 ];
 
 const clampEpisodeNumber = (value) => Math.max(1, Math.floor(Number(value) || 1));
@@ -146,7 +149,7 @@ function buildVidFastUrl(movie) {
   return `${VIDFAST_PLAYER_ROOT}/movie/${numericId}`;
 }
 
-const PLAYER_URL_BUILDERS = { vidstuck: buildVidstuckUrl, vidfast: buildVidFastUrl };
+const PLAYER_URL_BUILDERS = { vidstuck: buildVidstuckUrl, vidfast: buildVidFastUrl, meow: () => 'meow' };
 
 // The only origins allowed to drive playback state. Anything else is ignored
 // even if it reaches the window.
@@ -453,10 +456,15 @@ export default function App() {
   const [providerPrompt, setProviderPrompt] = useState(null);
   const [playerFrameLoaded, setPlayerFrameLoaded] = useState(false);
   const [playerFrameSlow, setPlayerFrameSlow] = useState(false);
+  const [playerVideoSrc, setPlayerVideoSrc] = useState('');
+  const [playerVideoLoading, setPlayerVideoLoading] = useState(false);
+  const [playerVideoError, setPlayerVideoError] = useState('');
   const playerHistoryRef = useRef(false);
   const detailHistoryRef = useRef(false);
   const playerFrameWrapRef = useRef(null);
   const playerFrameRef = useRef(null);
+  const playerVideoRef = useRef(null);
+  const hlsRef = useRef(null);
   const detailPageRef = useRef(null);
   const mainRef = useRef(null);
   const heroBannerRef = useRef(null);
@@ -635,6 +643,89 @@ export default function App() {
     const timer = window.setTimeout(() => setPlayerFrameSlow(true), 9000);
     return () => window.clearTimeout(timer);
   }, [playerOpen, playerSrc]);
+
+  // Fetch + decode a meowtv stream when the MeowTV provider is active.
+  useEffect(() => {
+    if (!playerOpen || playerProvider !== 'meow' || !selected) {
+      setPlayerVideoSrc('');
+      setPlayerVideoLoading(false);
+      setPlayerVideoError('');
+      return undefined;
+    }
+    let cancelled = false;
+    setPlayerVideoLoading(true);
+    setPlayerVideoError('');
+    setPlayerVideoSrc('');
+    (async () => {
+      try {
+        const stream = await fetchMeowStream(
+          { ...selected, season: playerSeason, episode: playerEpisode },
+          'peak'
+        );
+        if (cancelled) return;
+        setPlayerVideoSrc(stream?.url || '');
+        setPlayerVideoLoading(false);
+      } catch (error) {
+        if (cancelled) return;
+        setPlayerVideoError(error?.message || 'Failed to load stream');
+        setPlayerVideoLoading(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [playerOpen, playerProvider, selected?.id, selected?.media_type, playerSeason, playerEpisode]);
+
+  // Attach hls.js (or native HLS) to the <video> element.
+  useEffect(() => {
+    const video = playerVideoRef.current;
+    if (!playerVideoSrc || !video) return undefined;
+    if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null; }
+    if (Hls.isSupported()) {
+      const hls = new Hls({});
+      hls.loadSource(playerVideoSrc);
+      hls.attachMedia(video);
+      hlsRef.current = hls;
+      return () => { hls.destroy(); hlsRef.current = null; };
+    }
+    video.src = playerVideoSrc;
+    return undefined;
+  }, [playerVideoSrc]);
+
+  // Track progress for the meowtv <video> player.
+  useEffect(() => {
+    if (!playerOpen || playerProvider !== 'meow' || !playerVideoSrc || !selected) return undefined;
+    const video = playerVideoRef.current;
+    if (!video) return undefined;
+    let lastSave = 0;
+    const onTimeUpdate = () => {
+      const now = Date.now();
+      if (now - lastSave < 5000) return;
+      lastSave = now;
+      const total = video.duration;
+      if (!total || !Number.isFinite(total)) return;
+      recordProgress(selected, {
+        progressMinutes: Math.round((video.currentTime / 60) * 10) / 10,
+        runtimeMinutes: Math.round(total / 60),
+        season: playerSeason,
+        episode: playerEpisode,
+      });
+    };
+    const onEnded = () => {
+      const total = video.duration;
+      if (!total) return;
+      recordProgress(selected, {
+        progressMinutes: Math.round((total / 60) * 10) / 10,
+        runtimeMinutes: Math.round(total / 60),
+        season: playerSeason,
+        episode: playerEpisode,
+      });
+    };
+    video.addEventListener('timeupdate', onTimeUpdate);
+    video.addEventListener('ended', onEnded);
+    return () => {
+      video.removeEventListener('timeupdate', onTimeUpdate);
+      video.removeEventListener('ended', onEnded);
+    };
+  }, [playerOpen, playerProvider, playerVideoSrc, selected, playerSeason, playerEpisode, recordProgress]);
 
   // Receive playback progress from whichever player is active.
   // Vidstuck reports VIDEO_PROGRESS, VidFast reports PLAYER_EVENT; both are
@@ -1361,6 +1452,8 @@ useEffect(() => {
   }
   function closePlayer() {
     setPlayerOpen(false);
+    setPlayerVideoSrc('');
+    if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null; }
     if (playerHistoryRef.current) {
       playerHistoryRef.current = false;
       window.history.back();
@@ -1962,34 +2055,44 @@ useEffect(() => {
             />
             <button className="player-close" onClick={closePlayer} aria-label="Close player"><X size={20} /></button>
           </header>
-          <div className={`player-frame-wrap${playerAspectRatio === 'fill' ? ' player-frame-fill' : ''}`} ref={playerFrameWrapRef} style={playerAspectRatio === 'fill' ? { height: 'calc(100dvh - 150px)' } : { aspectRatio: playerAspectRatio }}>
-            <iframe
-              ref={playerFrameRef}
-              key={playerSrc}
-              className="player-frame"
-              src={playerSrc}
-              title={`Moovie player: ${selected.title || selected.name}`}
-              allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
-              allowFullScreen
-              referrerPolicy="strict-origin-when-cross-origin"
-              onLoad={() => setPlayerFrameLoaded(true)}
-            />
-            {playerFrameSlow && !playerFrameLoaded && (
-              <div className="player-frame-notice" role="status">
-                <strong>{providerLabel} is not responding.</strong>
-                <p>It may be slow, or it may refuse to load inside another page. Only open this in a new tab if you are comfortable with that player on its own site.</p>
-                <div className="player-notice-actions">
-                  <a href={playerSrc} target="_blank" rel="noreferrer noopener">Open in a new tab</a>
-                  {playerProvider !== 'vidstuck' && (
-                    <button type="button" onClick={() => switchProvider('vidstuck')}>Switch back to Vidstuck</button>
-                  )}
-                </div>
-              </div>
+                      <div className={`player-frame-wrap${playerAspectRatio === 'fill' ? ' player-frame-fill' : ''}`} ref={playerFrameWrapRef} style={playerAspectRatio === 'fill' ? { height: 'calc(100dvh - 150px)' } : { aspectRatio: playerAspectRatio }}>
+            {playerProvider === 'meow' ? (
+              <>
+                {playerVideoLoading && <div className="player-frame-notice" role="status"><strong>Loading stream…</strong></div>}
+                {playerVideoError && <div className="player-frame-notice" role="status"><strong>{playerVideoError}</strong></div>}
+                {playerVideoSrc && <video ref={playerVideoRef} className="player-frame" controls autoPlay playsInline src={!Hls.isSupported() ? playerVideoSrc : undefined} />}
+              </>
+            ) : (
+              <>
+                <iframe
+                  ref={playerFrameRef}
+                  key={playerSrc}
+                  className="player-frame"
+                  src={playerSrc}
+                  title={`Moovie player: ${selected.title || selected.name}`}
+                  allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                  allowFullScreen
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  onLoad={() => setPlayerFrameLoaded(true)}
+                />
+                {playerFrameSlow && !playerFrameLoaded && (
+                  <div className="player-frame-notice" role="status">
+                    <strong>{providerLabel} is not responding.</strong>
+                    <p>It may be slow, or it may refuse to load inside another page. Only open this in a new tab if you are comfortable with that player on its own site.</p>
+                    <div className="player-notice-actions">
+                      <a href={playerSrc} target="_blank" rel="noreferrer noopener">Open in a new tab</a>
+                      {playerProvider !== 'vidstuck' && (
+                        <button type="button" onClick={() => switchProvider('vidstuck')}>Switch back to Vidstuck</button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
           <div className="player-footer">
             <span>MOOVIE PLAYER</span>
-            <a className="player-source-link" href={playerSrc} target="_blank" rel="noreferrer noopener">OPEN IN NEW TAB ↗</a>
+            <a className="player-source-link" href={playerProvider === 'meow' ? (playerVideoSrc || '#') : playerSrc} target="_blank" rel="noreferrer noopener">OPEN IN NEW TAB ↗</a>
             <label className="player-aspect-control">
               <span>ASPECT</span>
               <select aria-label="Player aspect ratio" value={playerAspectRatio} onChange={(event) => setPlayerAspectRatio(event.target.value)}>
