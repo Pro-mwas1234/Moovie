@@ -10,7 +10,7 @@
  * The cache name is versioned so a deploy rotates the cache; `activate` deletes
  * every older one.
  */
-const CACHE_NAME = 'moovie-shell-v3';
+const CACHE_NAME = 'moovie-shell-v4';
 
 // All relative to the service worker's own URL, so this keeps working when the
 // app is deployed under a sub-path (e.g. /app/).

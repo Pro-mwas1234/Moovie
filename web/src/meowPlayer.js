@@ -1,4 +1,4 @@
-const MEOW_ORIGIN = 'https://api.meowtv.ru';
+const MEOW_ORIGIN = '/api/meow';
 const MEOW_REFERER = 'https://meowtv.ru/';
 
 export async function fetchMeowTicket() {
