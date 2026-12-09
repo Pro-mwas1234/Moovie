@@ -10,6 +10,7 @@ const PORT = process.env.PORT || 3000;
 
 const MEOW_TARGET = 'https://api.meowtv.ru';
 const MEOW_PREFIX = '/api/meow';
+const STREAM_PREFIX = '/api/hls';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -81,6 +82,123 @@ function proxyMeow(req, res) {
   });
 }
 
+// Media CDNs served by meowtv reject requests whose Referer/Origin is not
+// meowtv's, and browsers cannot set those headers on HLS requests. Proxy both
+// playlists and segments so the required headers are added server-side.
+// Usage: /api/hls?u=<encoded absolute url>&h=<base64url json headers>
+
+function streamUrl(absUrl, encodedHeaders) {
+  return `${STREAM_PREFIX}?u=${encodeURIComponent(absUrl)}&h=${encodedHeaders}`;
+}
+
+function rewritePlaylist(text, base, encodedHeaders) {
+  return text
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI="([^"]+)"/g, (match, uri) => {
+          try { return `URI="${streamUrl(new URL(uri, base).toString(), encodedHeaders)}"`; } catch { return match; }
+        });
+      }
+      try { return streamUrl(new URL(trimmed, base).toString(), encodedHeaders); } catch { return line; }
+    })
+    .join('\n');
+}
+
+function isPrivateHost(hostname) {
+  const host = hostname.toLowerCase();
+  if (host === 'localhost' || host === '0.0.0.0' || host === '[::1]' || host === '::1') return true;
+  if (/^127\./.test(host)) return true;
+  if (/^10\./.test(host)) return true;
+  if (/^192\.168\./.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true;
+  if (/^169\.254\./.test(host)) return true;
+  return false;
+}
+
+function proxyStream(req, res) {
+  const reqUrl = new URL(req.url, 'http://localhost');
+  const target = reqUrl.searchParams.get('u');
+  const encodedHeaders = reqUrl.searchParams.get('h') || '';
+
+  let extraHeaders = {};
+  try {
+    extraHeaders = JSON.parse(Buffer.from(encodedHeaders, 'base64url').toString('utf8')) || {};
+  } catch { extraHeaders = {}; }
+
+  let targetUrl;
+  try { targetUrl = new URL(target); } catch { res.statusCode = 400; res.end('Bad stream url'); return; }
+  if (!/^https?:$/.test(targetUrl.protocol) || isPrivateHost(targetUrl.hostname)) {
+    res.statusCode = 403;
+    res.end('Stream host not allowed');
+    return;
+  }
+
+  const headers = {
+    'user-agent': req.headers['user-agent'] || 'Mozilla/5.0',
+    'accept': '*/*',
+  };
+  const blocked = new Set(['host', 'connection', 'content-length', 'transfer-encoding']);
+  for (const [key, value] of Object.entries(extraHeaders)) {
+    const name = key.toLowerCase();
+    if (typeof value === 'string' && value && !blocked.has(name)) headers[name] = value;
+  }
+  if (req.headers.range) headers['range'] = req.headers.range;
+
+  const client = targetUrl.protocol === 'http:' ? http : https;
+  const proxyReq = client.request({
+    hostname: targetUrl.hostname,
+    port: targetUrl.port || undefined,
+    path: targetUrl.pathname + targetUrl.search,
+    method: 'GET',
+    headers,
+  }, (proxyRes) => {
+    const status = proxyRes.statusCode || 502;
+    const location = proxyRes.headers.location;
+    if (status >= 300 && status < 400 && location) {
+      proxyRes.resume();
+      let next = location;
+      try { next = new URL(location, targetUrl).toString(); } catch {}
+      res.statusCode = 302;
+      res.setHeader('Location', streamUrl(next, encodedHeaders));
+      res.end();
+      return;
+    }
+
+    const contentType = proxyRes.headers['content-type'] || '';
+    const looksLikePlaylist = /mpegurl/i.test(contentType) || /\.m3u8$/i.test(targetUrl.pathname);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+
+    if (looksLikePlaylist) {
+      const chunks = [];
+      proxyRes.on('data', (chunk) => chunks.push(chunk));
+      proxyRes.on('end', () => {
+        res.statusCode = status;
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(rewritePlaylist(Buffer.concat(chunks).toString('utf8'), targetUrl, encodedHeaders));
+      });
+      proxyRes.on('error', () => { if (!res.headersSent) { res.statusCode = 502; res.end('Bad gateway'); } });
+      return;
+    }
+
+    res.statusCode = status;
+    if (contentType) res.setHeader('Content-Type', contentType);
+    if (proxyRes.headers['content-length']) res.setHeader('Content-Length', proxyRes.headers['content-length']);
+    if (proxyRes.headers['content-range']) res.setHeader('Content-Range', proxyRes.headers['content-range']);
+    if (proxyRes.headers['accept-ranges']) res.setHeader('Accept-Ranges', proxyRes.headers['accept-ranges']);
+    res.setHeader('Cache-Control', 'public, max-age=600');
+    proxyRes.pipe(res);
+  });
+
+  proxyReq.on('error', (err) => {
+    if (!res.headersSent) { res.statusCode = 502; res.end('Bad gateway: ' + err.message); }
+  });
+  proxyReq.end();
+}
+
 http.createServer((req, res) => {
   let urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
   if (urlPath === MEOW_PREFIX || urlPath.startsWith(MEOW_PREFIX + '/')) {
@@ -93,6 +211,11 @@ http.createServer((req, res) => {
       return;
     }
     proxyMeow(req, res);
+    return;
+  }
+
+  if (urlPath === STREAM_PREFIX) {
+    proxyStream(req, res);
     return;
   }
 

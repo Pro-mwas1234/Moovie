@@ -1,6 +1,24 @@
 const MEOW_ORIGIN = '/api/meow';
 const MEOW_REFERER = 'https://meowtv.ru/';
 
+function encodeHeaders(headers) {
+  try {
+    const bytes = new TextEncoder().encode(JSON.stringify(headers || {}));
+    let binary = '';
+    bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+// Media hosts reject foreign Referer/Origin headers, which browsers refuse to
+// set from JS. Route playback through the same-origin proxy that adds them.
+export function meowProxiedUrl(url, headers) {
+  if (!url) return '';
+  return `/api/hls?u=${encodeURIComponent(url)}&h=${encodeHeaders(headers)}`;
+}
+
 export async function fetchMeowTicket() {
   const res = await fetch(`${MEOW_ORIGIN}/streams/ticket`, {
     method: 'POST',
@@ -42,5 +60,5 @@ export async function fetchMeowStream(movie, provider = 'peak') {
   if (typeof decode !== 'function') throw new Error('meow decoder unavailable');
   const decoded = await decode(payload);
   if (!decoded?.url) throw new Error('meow returned no stream url');
-  return decoded;
+  return { ...decoded, proxyUrl: meowProxiedUrl(decoded.url, decoded.headers) };
 }

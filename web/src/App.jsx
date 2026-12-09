@@ -464,7 +464,6 @@ export default function App() {
   const playerFrameWrapRef = useRef(null);
   const playerFrameRef = useRef(null);
   const playerVideoRef = useRef(null);
-  const meowHeadersRef = useRef({});
   const hlsRef = useRef(null);
   const detailPageRef = useRef(null);
   const mainRef = useRef(null);
@@ -664,8 +663,7 @@ export default function App() {
           'peak'
         );
         if (cancelled) return;
-        meowHeadersRef.current = stream?.headers || {};
-        setPlayerVideoSrc(stream?.url || '');
+        setPlayerVideoSrc(stream?.proxyUrl || '');
         setPlayerVideoLoading(false);
       } catch (error) {
         if (cancelled) return;
@@ -682,14 +680,7 @@ export default function App() {
     if (!playerVideoSrc || !video) return undefined;
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null; }
     if (Hls.isSupported()) {
-      const headers = meowHeadersRef.current || {};
-      const hls = new Hls({
-        xhrSetup: (xhr, url) => {
-          Object.entries(headers).forEach(([key, value]) => {
-            try { xhr.setRequestHeader(key, value); } catch {}
-          });
-        },
-      });
+      const hls = new Hls();
       hls.loadSource(playerVideoSrc);
       hls.attachMedia(video);
       hlsRef.current = hls;

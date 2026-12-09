@@ -10,7 +10,7 @@
  * The cache name is versioned so a deploy rotates the cache; `activate` deletes
  * every older one.
  */
-const CACHE_NAME = 'moovie-shell-v4';
+const CACHE_NAME = 'moovie-shell-v5';
 
 // All relative to the service worker's own URL, so this keeps working when the
 // app is deployed under a sub-path (e.g. /app/).
@@ -44,6 +44,9 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   // TMDB, Firebase and the player iframe are cross-origin: never touch them.
   if (url.origin !== self.location.origin) return;
+  // API traffic (meowtv lookups, proxied HLS playlists and segments) must always
+  // hit the network; caching it would serve stale playlists and balloon storage.
+  if (url.pathname.includes('/api/')) return;
 
   if (request.mode === 'navigate') {
     // Network first so a fresh deploy is picked up immediately; fall back to
