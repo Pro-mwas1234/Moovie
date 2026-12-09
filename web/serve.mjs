@@ -9,7 +9,9 @@ const ROOT = path.join(__dirname, 'dist');
 const PORT = process.env.PORT || 3000;
 
 const MEOW_TARGET = 'https://api.meowtv.ru';
+const MEOW_ORIGIN = 'https://meowtv.ru';
 const MEOW_PREFIX = '/api/meow';
+const FALLBACK_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const STREAM_PREFIX = '/api/hls';
 
 const MIME = {
@@ -82,9 +84,11 @@ function proxyMeow(req, res) {
   });
 }
 
-// Media CDNs served by meowtv reject requests whose Referer/Origin is not
-// meowtv's, and browsers cannot set those headers on HLS requests. Proxy both
-// playlists and segments so the required headers are added server-side.
+// Media CDNs behind meowtv streams serve only requests carrying both
+// `Referer` and `Origin` of https://meowtv.ru plus a browser user agent;
+// anything else gets a Cloudflare 403 (or the site's HTML instead of a
+// playlist). Browsers cannot set those headers from JS, so every playlist and
+// segment is proxied and the profile is added server-side.
 // Usage: /api/hls?u=<encoded absolute url>&h=<base64url json headers>
 
 function streamUrl(absUrl, encodedHeaders) {
@@ -137,8 +141,10 @@ function proxyStream(req, res) {
   }
 
   const headers = {
-    'user-agent': req.headers['user-agent'] || 'Mozilla/5.0',
+    'user-agent': req.headers['user-agent'] || FALLBACK_UA,
     'accept': '*/*',
+    'referer': MEOW_ORIGIN + '/',
+    'origin': MEOW_ORIGIN,
   };
   const blocked = new Set(['host', 'connection', 'content-length', 'transfer-encoding']);
   for (const [key, value] of Object.entries(extraHeaders)) {
