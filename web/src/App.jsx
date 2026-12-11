@@ -86,9 +86,9 @@ const VIDFAST_PLAYER_ROOT = 'https://vidfast.vc';
 // buildPlayerUrl() is called without an explicit provider.
 const PLAYER_PROVIDERS = [
   { id: 'vidstuck', label: 'Vidstuck' },
-  { id: 'vidfast', label: 'VidFast' },
-  { id: 'meow', label: 'MeowTV' },
   { id: 'omnisave', label: 'OmniSave' },
+  { id: 'meow', label: 'MeowTV' },
+  { id: 'vidfast', label: 'VidFast' },
 ];
 
 // Download quality cap the user picks in the player footer, kept across titles.
