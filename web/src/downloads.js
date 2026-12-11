@@ -1,4 +1,5 @@
 import { encodeMeowHeaders, fetchMeowStream } from './meowPlayer';
+import { buildDirectDownloadUrl, resolveOmniSource } from './omniSave';
 
 /**
  * Background download jobs for MeowTV sources.
@@ -7,10 +8,13 @@ import { encodeMeowHeaders, fetchMeowStream } from './meowPlayer';
  * the user browses elsewhere, and they always resolve the MeowTV stream for the
  * requested title — never the provider currently selected in the player.
  *
- * Files are remuxed by the server and streamed back, so nothing is written to
- * the server's disk. Where the File System Access API exists (Chrome/Edge) the
- * bytes are written straight to the chosen file with live progress; otherwise
- * the browser's own download manager takes over via a normal navigation.
+ * The preferred source is a signed single-file MP4 resolved through our server
+ * (/api/omnisave/resolve), so the download is a plain byte copy through the
+ * /api/download/mp4 passthrough. When a title has no direct MP4 the MeowTV HLS
+ * source is used instead and the server stitches it into one MP4 on the fly.
+ * Neither path writes to the server's disk. Where the File System Access API
+ * exists (Chrome/Edge) the bytes go straight into the chosen file with live
+ * progress; otherwise the browser's download manager takes over.
  */
 
 const jobs = new Map();
@@ -109,18 +113,28 @@ export async function startDownload(target) {
     }
   }
 
-  let stream;
+  // Preferred source: a signed single-file MP4, which needs no stitching.
+  let url;
   try {
-    stream = await fetchMeowStream(
-      { ...target, season: target.season, episode: target.episode },
-      'peak'
-    );
-  } catch (error) {
-    setJob(key, { state: 'failed', error: error?.message || 'Could not resolve the stream' });
-    return;
+    const direct = await resolveOmniSource(target, target?.maxResolution);
+    url = buildDirectDownloadUrl(direct, filename);
+    setJob(key, { quality: direct.resolution ? `${direct.resolution}P` : '' });
+  } catch (directError) {
+    // Fall back to the HLS source, which the server stitches into one MP4.
+    let stream;
+    try {
+      stream = await fetchMeowStream(
+        { ...target, season: target.season, episode: target.episode }
+      );
+    } catch (error) {
+      setJob(key, {
+        state: 'failed',
+        error: error?.message || directError?.message || 'Could not resolve the stream',
+      });
+      return;
+    }
+    url = `/api/download/stream?u=${encodeURIComponent(stream.url)}&h=${encodeMeowHeaders(stream.headers)}&n=${encodeURIComponent(filename)}`;
   }
-
-  const url = `/api/download/stream?u=${encodeURIComponent(stream.url)}&h=${encodeMeowHeaders(stream.headers)}&n=${encodeURIComponent(filename)}`;
 
   if (!fileHandle) {
     // No File System Access API: hand it to the browser's download manager.
@@ -143,28 +157,30 @@ export async function startDownload(target) {
     }
     const total = Number(response.headers.get('content-length') || 0);
     const writable = await fileHandle.createWritable();
-    const reader = response.body.getReader();
     let received = 0;
     let lastPaint = 0;
     setJob(key, { state: 'downloading', received: 0, total });
 
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      await writable.write(value);
-      received += value.byteLength;
-      const now = Date.now();
-      if (now - lastPaint > 400) {
-        lastPaint = now;
-        setJob(key, {
-          received,
-          total,
-          percent: total ? Math.min(99, Math.round((received / total) * 100)) : null,
-        });
-      }
-    }
+    // Straight pipe instead of a read/write loop: the next chunk keeps coming
+    // while the previous one is being written, so a slow disk never stalls the
+    // network. The byte counter only taps the stream for progress.
+    const counter = new TransformStream({
+      transform(chunk, controller) {
+        received += chunk.byteLength;
+        const now = Date.now();
+        if (now - lastPaint > 400) {
+          lastPaint = now;
+          setJob(key, {
+            received,
+            total,
+            percent: total ? Math.min(99, Math.round((received / total) * 100)) : null,
+          });
+        }
+        controller.enqueue(chunk);
+      },
+    });
 
-    await writable.close();
+    await response.body.pipeThrough(counter).pipeTo(writable);
     setJob(key, { state: 'done', received, percent: 100 });
     window.setTimeout(() => removeJob(key), 12000);
   } catch (error) {

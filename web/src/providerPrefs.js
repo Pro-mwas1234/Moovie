@@ -20,7 +20,7 @@ import { authErrorMessage } from './messages';
  */
 
 export const PROVIDER_STORAGE_KEY = 'moovie-provider-prefs-v1';
-export const PLAYER_IDS = ['vidstuck', 'vidfast'];
+export const PLAYER_IDS = ['vidstuck', 'vidfast', 'meow', 'omnisave'];
 
 /** Returns a known provider id, or null for anything else (including ''). */
 export function normalizeProvider(value) {

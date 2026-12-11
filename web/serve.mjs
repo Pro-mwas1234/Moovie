@@ -242,6 +242,292 @@ function proxyStream(req, res) {
   proxyReq.end();
 }
 
+// ---- OmniSave (direct MP4) --------------------------------------------------
+// The public BFF behind videodownloader.site resolves a title to a signed MP4
+// that its CDN serves as one file, so a download becomes a plain byte copy: no
+// HLS stitching, no ffmpeg, no disk. The API only answers requests carrying the
+// videodownloader.site Origin/Referer, which a browser cannot set, so lookups
+// run here. A guest JWT is minted on the first call and re-issued on every
+// response in the x-user header.
+
+const OMNI_BASE = 'https://h5-api.aoneroom.com/wefeed-h5api-bff/';
+const OMNI_ORIGIN = 'https://videodownloader.site';
+const OMNI_MAX_AGE = 20 * 60 * 1000;
+// Reuse the CDN connection across a download and the next one: a fresh TLS
+// handshake for every 8 MB range request is pure latency on a slow link.
+const cdnAgent = new https.Agent({ keepAlive: true, keepAliveMsecs: 30000, maxSockets: 16 });
+let omniToken = null;
+const omniCache = new Map();
+
+function omniRequest(pathname, { body, query, attempt = 0 } = {}) {
+  return new Promise((resolve, reject) => {
+    let url;
+    try {
+      url = new URL(pathname + (query ? '?' + new URLSearchParams(query).toString() : ''), OMNI_BASE);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const payload = body ? Buffer.from(JSON.stringify(body)) : null;
+    const headers = {
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'x-source': 'downloader',
+      'x-request-lang': 'en',
+      origin: OMNI_ORIGIN,
+      referer: OMNI_ORIGIN + '/',
+      'user-agent': FALLBACK_UA,
+    };
+    if (payload) headers['content-length'] = String(payload.length);
+    if (omniToken) headers.authorization = 'Bearer ' + omniToken;
+
+    const upstream = https.request({
+      agent: cdnAgent,
+      hostname: url.hostname,
+      port: url.port || 443,
+      path: url.pathname + url.search,
+      method: payload ? 'POST' : 'GET',
+      headers,
+    }, (upstreamRes) => {
+      const user = upstreamRes.headers['x-user'];
+      if (user) {
+        try {
+          const token = JSON.parse(user).token;
+          if (token) omniToken = token;
+        } catch {}
+      }
+      const chunks = [];
+      upstreamRes.on('data', (chunk) => chunks.push(chunk));
+      upstreamRes.on('end', () => {
+        const status = upstreamRes.statusCode || 500;
+        if (status >= 400) {
+          // The BFF rate-limits bursts of lookups; one short retry is enough to
+          // turn a spurious 429 into a hit instead of a failed download.
+          if ((status === 429 || status >= 500) && attempt < 1) {
+            setTimeout(() => {
+              omniRequest(pathname, { body, query, attempt: attempt + 1 }).then(resolve, reject);
+            }, 900);
+            return;
+          }
+          reject(new Error('OmniSave API ' + status));
+          return;
+        }
+        try {
+          resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        } catch {
+          reject(new Error('OmniSave returned non-JSON'));
+        }
+      });
+    });
+    upstream.setTimeout(20000, () => upstream.destroy(new Error('OmniSave timed out')));
+    upstream.on('error', reject);
+    if (payload) upstream.write(payload);
+    upstream.end();
+  });
+}
+
+async function omniTokenReady() {
+  if (omniToken) return;
+  // Anonymous suggest call: the response header above carries the guest JWT.
+  await omniRequest('subject/search-suggest', { body: { keyword: 'a', perPage: 5 } });
+  if (!omniToken) throw new Error('OmniSave token unavailable');
+}
+
+function normalizeTitle(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+// Only titles that actually overlap are candidates: a wrong film is worse than
+// no download at all, since the caller falls back to the HLS path.
+function rankOmniItems(items, { title, isTv, year }) {
+  const wanted = normalizeTitle(title);
+  if (!wanted) return [];
+  const scored = [];
+  for (const item of items || []) {
+    if (!item || !item.hasResource || !item.detailPath) continue;
+    const found = normalizeTitle(item.title);
+    let titleScore = 0;
+    if (found === wanted) titleScore = 60;
+    else if (found.startsWith(wanted + ' ') || wanted.startsWith(found + ' ')) titleScore = 35;
+    else if (found.includes(wanted) || wanted.includes(found)) titleScore = 20;
+    if (!titleScore) continue;
+    let score = titleScore;
+    if (year && String(item.releaseDate || '').slice(0, 4) === String(year)) score += 25;
+    const itemIsMovie = item.subjectType === 1;
+    if (isTv ? !itemIsMovie : itemIsMovie) score += 20;
+    scored.push({ item, score });
+  }
+  return scored.sort((a, b) => b.score - a.score).map((entry) => entry.item);
+}
+
+// 4K on these sources means 8+ GB files that take an hour to pull, so the best
+// tier up to the cap wins; a title that only offers above the cap still
+// downloads at its lowest tier rather than failing.
+const MAX_OMNI_RESOLUTION = 1080;
+
+function bestOmniStream(streams, maxResolution = MAX_OMNI_RESOLUTION) {
+  const usable = [];
+  for (const stream of streams || []) {
+    if (!stream || stream.vipLocked || !stream.url) continue;
+    usable.push({
+      url: stream.url,
+      resolution: Number.parseInt(stream.resolutions || stream.resolution || 0, 10) || 0,
+      format: stream.format || 'MP4',
+      size: stream.size || null,
+    });
+  }
+  const withinCap = usable.filter((stream) => stream.resolution > 0 && stream.resolution <= maxResolution);
+  const pool = withinCap.length ? withinCap : usable;
+  return pool.sort((a, b) => a.resolution - b.resolution).at(-1) || null;
+}
+
+async function resolveOmniTitle({ title, isTv, year, season, episode, maxResolution }) {
+  await omniTokenReady();
+  const search = await omniRequest('subject/search', {
+    body: { keyword: title, page: 1, perPage: 20, subjectType: 0 },
+  });
+  const candidates = rankOmniItems(search && search.data && search.data.items, { title, isTv, year });
+
+  for (const candidate of candidates.slice(0, 5)) {
+    const query = {
+      subjectId: String(candidate.subjectId),
+      se: String(season || 0),
+      ep: String(episode || 0),
+      'supportCodecs[h264]': '1',
+    };
+    // subject/play hands out every tier for free; the VIP gate sits on
+    // subject/download, which is only tried as a fallback.
+    try {
+      const play = await omniRequest('subject/play', { query });
+      const stream = bestOmniStream(play && play.data && play.data.streams, maxResolution);
+      if (stream) return stream;
+    } catch {}
+    try {
+      const download = await omniRequest('subject/download', {
+        query: { ...query, detailPath: candidate.detailPath },
+      });
+      const stream = bestOmniStream(download && download.data && download.data.downloads, maxResolution);
+      if (stream) return stream;
+    } catch {}
+  }
+  return null;
+}
+
+function sendJson(res, status, payload) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(payload));
+}
+
+// Usage: /api/omnisave/resolve?t=<title>&k=movie|tv&y=<year>&s=<season>&e=<episode>
+function omniResolve(req, res) {
+  const reqUrl = new URL(req.url, 'http://localhost');
+  const title = (reqUrl.searchParams.get('t') || '').trim();
+  if (!title) {
+    sendJson(res, 400, { ok: false, error: 'Missing title' });
+    return;
+  }
+  const isTv = reqUrl.searchParams.get('k') === 'tv';
+  const season = Number.parseInt(reqUrl.searchParams.get('s') || '0', 10) || 0;
+  const episode = Number.parseInt(reqUrl.searchParams.get('e') || '0', 10) || 0;
+  const year = (reqUrl.searchParams.get('y') || '').slice(0, 4);
+  const requestedMax = Number.parseInt(reqUrl.searchParams.get('max') || '', 10);
+  const maxResolution = Number.isFinite(requestedMax) && requestedMax >= 144
+    ? Math.min(requestedMax, 2160)
+    : MAX_OMNI_RESOLUTION;
+  const cacheKey = [isTv ? 'tv' : 'movie', normalizeTitle(title), year, season, episode, maxResolution].join(':');
+
+  const cached = omniCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < OMNI_MAX_AGE) {
+    sendJson(res, 200, { ok: true, ...cached.stream });
+    return;
+  }
+
+  resolveOmniTitle({ title, isTv, year, season, episode, maxResolution })
+    .then((stream) => {
+      if (!stream) {
+        sendJson(res, 404, { ok: false, error: 'No direct MP4 for this title' });
+        return;
+      }
+      omniCache.set(cacheKey, { at: Date.now(), stream });
+      sendJson(res, 200, { ok: true, ...stream });
+    })
+    .catch((error) => sendJson(res, 502, { ok: false, error: (error && error.message) || 'Lookup failed' }));
+}
+
+// Byte-for-byte passthrough of a signed MP4. The CDN answers Range requests, so
+// Content-Length gives the UI real progress and a dropped download can resume.
+// Usage: /api/download/mp4?u=<url>&n=<filename>
+function proxyDirectMp4(req, res) {
+  const reqUrl = new URL(req.url, 'http://localhost');
+  // Without `n` this is a playback passthrough (no attachment header).
+  const filenameParam = reqUrl.searchParams.get('n');
+  let targetUrl;
+  try {
+    targetUrl = new URL(reqUrl.searchParams.get('u'));
+  } catch {
+    res.statusCode = 400;
+    res.end('Bad stream url');
+    return;
+  }
+  if (targetUrl.protocol !== 'https:' || isPrivateHost(targetUrl.hostname)) {
+    res.statusCode = 403;
+    res.end('Stream host not allowed');
+    return;
+  }
+  const filename = safeFilename(filenameParam);
+  const headers = {
+    'user-agent': FALLBACK_UA,
+    accept: '*/*',
+    referer: OMNI_ORIGIN + '/',
+    origin: OMNI_ORIGIN,
+  };
+  if (req.headers.range) headers.range = req.headers.range;
+
+  const upstream = https.request({
+    agent: cdnAgent,
+    hostname: targetUrl.hostname,
+    port: targetUrl.port || 443,
+    path: targetUrl.pathname + targetUrl.search,
+    method: 'GET',
+    headers,
+  }, (upstreamRes) => {
+    const status = upstreamRes.statusCode || 502;
+    if (status >= 400) {
+      upstreamRes.resume();
+      res.statusCode = status >= 500 || status === 429 ? 502 : status;
+      res.end('Upstream rejected the download (' + status + ')');
+      return;
+    }
+    res.statusCode = status === 206 ? 206 : 200;
+    res.socket?.setNoDelay(true);
+    res.setHeader('Content-Type', 'video/mp4');
+    if (filenameParam) {
+      res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    }
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'no-store');
+    if (upstreamRes.headers['content-length']) res.setHeader('Content-Length', upstreamRes.headers['content-length']);
+    if (upstreamRes.headers['content-range']) res.setHeader('Content-Range', upstreamRes.headers['content-range']);
+    res.on('drain', () => upstreamRes.resume());
+    upstreamRes.on('data', (chunk) => { if (!res.write(chunk)) upstreamRes.pause(); });
+    upstreamRes.on('end', () => res.end());
+    upstreamRes.on('error', () => res.destroy());
+  });
+  upstream.setTimeout(30000, () => upstream.destroy(new Error('CDN timed out')));
+  upstream.on('error', (error) => {
+    if (!res.headersSent) {
+      res.statusCode = 502;
+      res.end('Bad gateway: ' + error.message);
+    } else {
+      res.destroy();
+    }
+  });
+  res.on('close', () => upstream.destroy());
+  upstream.end();
+}
+
 // ---- Downloads -------------------------------------------------------------
 // Remux an HLS stream to a fragmented MP4 and pipe it straight to the browser.
 // Nothing is written to disk: the server only has ~3 GB free, and a finished
@@ -316,6 +602,7 @@ function streamDownload(req, res) {
   };
 
   res.statusCode = 200;
+  res.socket?.setNoDelay(true);
   res.setHeader('Content-Type', 'video/mp4');
   res.setHeader('Content-Disposition', `attachment; filename="${filename.replace(/"/g, '')}"`);
   res.setHeader('Cache-Control', 'no-store');
@@ -394,6 +681,16 @@ http.createServer((req, res) => {
 
   if (urlPath === STREAM_PREFIX) {
     proxyStream(req, res);
+    return;
+  }
+
+  if (urlPath === '/api/omnisave/resolve') {
+    omniResolve(req, res);
+    return;
+  }
+
+  if (urlPath === '/api/download/mp4' || urlPath === '/api/play/mp4') {
+    proxyDirectMp4(req, res);
     return;
   }
 

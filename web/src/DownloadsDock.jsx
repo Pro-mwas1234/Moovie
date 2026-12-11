@@ -40,6 +40,7 @@ export default function DownloadsDock({ hidden = false }) {
           <li key={job.key} className={`dl-item dl-${job.state}`}>
             <div className="dl-item-top">
               <span className="dl-title" title={job.filename}>{job.title}</span>
+              {job.quality && job.state !== 'failed' ? <span className="dl-quality">{job.quality}</span> : null}
               {job.state !== 'done' && (
                 <button type="button" onClick={() => cancelDownload(job.key)} aria-label={`Cancel ${job.title} download`}>
                   <X size={13} />

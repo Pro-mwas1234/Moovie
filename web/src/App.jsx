@@ -20,6 +20,7 @@ import { authErrorMessage } from './messages';
 import { RATINGS_KEY, clearLocalLibraryBackup, getDocId, readRatings } from './library';
 import Hls from 'hls.js';
 import { fetchMeowStream } from './meowPlayer';
+import { buildPlaybackUrl, resolveOmniSource } from './omniSave';
 import { useWatchlist } from './useWatchlist';
 import { useProviderPreferences } from './providerPrefs';
 import { ProviderSwitch } from './ProviderSwitch';
@@ -87,7 +88,15 @@ const PLAYER_PROVIDERS = [
   { id: 'vidstuck', label: 'Vidstuck' },
   { id: 'vidfast', label: 'VidFast' },
   { id: 'meow', label: 'MeowTV' },
+  { id: 'omnisave', label: 'OmniSave' },
 ];
+
+// Download quality cap the user picks in the player footer, kept across titles.
+const DOWNLOAD_QUALITY_KEY = 'moovie-download-quality-v1';
+
+// Providers played by our own <video> element instead of an embed frame.
+const NATIVE_PROVIDERS = ['meow', 'omnisave'];
+const isNativeProvider = (provider) => NATIVE_PROVIDERS.includes(provider);
 
 const clampEpisodeNumber = (value) => Math.max(1, Math.floor(Number(value) || 1));
 
@@ -152,7 +161,7 @@ function buildVidFastUrl(movie) {
   return `${VIDFAST_PLAYER_ROOT}/movie/${numericId}`;
 }
 
-const PLAYER_URL_BUILDERS = { vidstuck: buildVidstuckUrl, vidfast: buildVidFastUrl, meow: () => 'meow' };
+const PLAYER_URL_BUILDERS = { vidstuck: buildVidstuckUrl, vidfast: buildVidFastUrl, meow: () => 'meow', omnisave: () => 'omnisave' };
 
 // The only origins allowed to drive playback state. Anything else is ignored
 // even if it reaches the window.
@@ -446,6 +455,10 @@ export default function App() {
     try { return localStorage.getItem('moovie-player-aspect-v1') || '16 / 9'; }
     catch { return '16 / 9'; }
   });
+  const [downloadQuality, setDownloadQuality] = useState(() => {
+    try { return localStorage.getItem(DOWNLOAD_QUALITY_KEY) || '1080'; }
+    catch { return '1080'; }
+  });
   const [playerSeason, setPlayerSeason] = useState(1);
   const [playerEpisode, setPlayerEpisode] = useState(1);
   const [playerSeasons, setPlayerSeasons] = useState([]); // [{season_number, episode_count}]
@@ -460,6 +473,7 @@ export default function App() {
   const [playerFrameLoaded, setPlayerFrameLoaded] = useState(false);
   const [playerFrameSlow, setPlayerFrameSlow] = useState(false);
   const [playerVideoSrc, setPlayerVideoSrc] = useState('');
+  const [playerVideoMp4, setPlayerVideoMp4] = useState(false);
   const [playerVideoLoading, setPlayerVideoLoading] = useState(false);
   const [playerVideoError, setPlayerVideoError] = useState('');
   // Live hls.js instance for the MeowTV player, so its chrome can read the
@@ -488,9 +502,19 @@ export default function App() {
 
   function handleDownload() {
     if (!selected) return;
-    // Downloads always resolve the MeowTV stream for this title, whichever
-    // provider the player is currently using.
-    startDownload({ ...selected, season: playerSeason, episode: playerEpisode });
+    // Downloads resolve the best source for this title in the chosen quality,
+    // whichever provider the player is currently using.
+    startDownload({
+      ...selected,
+      season: playerSeason,
+      episode: playerEpisode,
+      maxResolution: Number(downloadQuality),
+    });
+  }
+
+  function changeDownloadQuality(value) {
+    setDownloadQuality(value);
+    try { localStorage.setItem(DOWNLOAD_QUALITY_KEY, value); } catch {}
   }
 
   const providerLabel = (PLAYER_PROVIDERS.find((provider) => provider.id === playerProvider) || PLAYER_PROVIDERS[0]).label;
@@ -666,26 +690,47 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [playerOpen, playerSrc]);
 
-  // Fetch + decode a meowtv stream when the MeowTV provider is active.
+  // Resolve the source for the native players: a decoded HLS stream for MeowTV,
+  // or a direct MP4 for OmniSave.
   useEffect(() => {
-    if (!playerOpen || playerProvider !== 'meow' || !selected) {
+    if (!playerOpen || !isNativeProvider(playerProvider) || !selected) {
       setPlayerVideoSrc('');
       setPlayerVideoLoading(false);
       setPlayerVideoError('');
+      setPlayerVideoMp4(false);
+      return undefined;
+    }
+    // A deep link opens the player from the route alone, so the title may still
+    // be in flight; both native sources are looked up by title. Wait for the
+    // dependency to change instead of failing the lookup.
+    if (!selected.title && !selected.name) {
+      setPlayerVideoSrc('');
+      setPlayerVideoLoading(true);
+      setPlayerVideoError('');
+      setPlayerVideoMp4(false);
       return undefined;
     }
     let cancelled = false;
     setPlayerVideoLoading(true);
     setPlayerVideoError('');
     setPlayerVideoSrc('');
+    setPlayerVideoMp4(false);
     (async () => {
       try {
-        const stream = await fetchMeowStream(
-          { ...selected, season: playerSeason, episode: playerEpisode },
-          'peak'
-        );
-        if (cancelled) return;
-        setPlayerVideoSrc(stream?.proxyUrl || '');
+        if (playerProvider === 'omnisave') {
+          const direct = await resolveOmniSource({
+            ...selected, season: playerSeason, episode: playerEpisode,
+          });
+          if (cancelled) return;
+          setPlayerVideoMp4(true);
+          setPlayerVideoSrc(buildPlaybackUrl(direct));
+        } else {
+          const stream = await fetchMeowStream(
+            { ...selected, season: playerSeason, episode: playerEpisode }
+          );
+          if (cancelled) return;
+          setPlayerVideoSrc(stream?.proxyUrl || '');
+        }
         setPlayerVideoLoading(false);
       } catch (error) {
         if (cancelled) return;
@@ -694,7 +739,7 @@ export default function App() {
       }
     })();
     return () => { cancelled = true; };
-  }, [playerOpen, playerProvider, selected?.id, selected?.media_type, playerSeason, playerEpisode]);
+  }, [playerOpen, playerProvider, selected?.id, selected?.media_type, selected?.title, selected?.name, playerSeason, playerEpisode]);
 
   // Attach hls.js (or native HLS) to the <video> element.
   useEffect(() => {
@@ -702,6 +747,10 @@ export default function App() {
     if (!playerVideoSrc || !video) return undefined;
     if (hlsRef.current) { hlsRef.current.destroy(); hlsRef.current = null; }
     setPlayerHls(null);
+    if (playerVideoMp4) {
+      video.src = playerVideoSrc;
+      return undefined;
+    }
     if (Hls.isSupported()) {
       const hls = new Hls();
       hls.loadSource(playerVideoSrc);
@@ -712,11 +761,11 @@ export default function App() {
     }
     video.src = playerVideoSrc;
     return undefined;
-  }, [playerVideoSrc]);
+  }, [playerVideoSrc, playerVideoMp4]);
 
   // Track progress for the meowtv <video> player.
   useEffect(() => {
-    if (!playerOpen || playerProvider !== 'meow' || !playerVideoSrc || !selected) return undefined;
+    if (!playerOpen || !isNativeProvider(playerProvider) || !playerVideoSrc || !selected) return undefined;
     const video = playerVideoRef.current;
     if (!video) return undefined;
     let lastSave = 0;
@@ -2080,10 +2129,10 @@ useEffect(() => {
             <button className="player-close" onClick={closePlayer} aria-label="Close player"><X size={20} /></button>
           </header>
                       <div className={`player-frame-wrap${playerAspectRatio === 'fill' ? ' player-frame-fill' : ''}`} ref={playerFrameWrapRef} style={playerAspectRatio === 'fill' ? { height: 'calc(100dvh - 150px)' } : { aspectRatio: playerAspectRatio }}>
-            {playerProvider === 'meow' ? (
+            {isNativeProvider(playerProvider) ? (
               <MeowVideoPlayer
                 videoRef={playerVideoRef}
-                nativeSrc={Hls.isSupported() ? '' : playerVideoSrc}
+                nativeSrc={playerVideoMp4 || !Hls.isSupported() ? playerVideoSrc : ''}
                 hls={playerHls}
                 title={selected.title || selected.name}
                 subtitle={selected.media_type === 'tv'
@@ -2123,7 +2172,7 @@ useEffect(() => {
           </div>
           <div className="player-footer">
             <span>MOOVIE PLAYER</span>
-            {playerProvider !== 'meow' && (
+            {!isNativeProvider(playerProvider) && (
               <a className="player-source-link" href={playerSrc} target="_blank" rel="noreferrer noopener">OPEN IN NEW TAB ↗</a>
             )}
             <button
@@ -2131,7 +2180,7 @@ useEffect(() => {
               className={`player-download${activeDownload ? ` is-${activeDownload.state}` : ''}`}
               onClick={handleDownload}
               disabled={!selected || ['preparing', 'downloading'].includes(activeDownload?.state)}
-              title="Download from the MeowTV source"
+              title={`Download as an MP4 (up to ${downloadQuality}P)`}
             >
               <Download size={13} />
               {activeDownload?.state === 'preparing' && 'PREPARING…'}
@@ -2140,6 +2189,14 @@ useEffect(() => {
               {activeDownload?.state === 'failed' && 'RETRY'}
               {(!activeDownload || activeDownload.state === 'handed-off') && 'DOWNLOAD'}
             </button>
+            <label className="player-aspect-control">
+              <span>QUALITY</span>
+              <select aria-label="Download quality" value={downloadQuality} onChange={(event) => changeDownloadQuality(event.target.value)}>
+                <option value="1080">1080P</option>
+                <option value="720">720P</option>
+                <option value="480">480P</option>
+              </select>
+            </label>
             <label className="player-aspect-control">
               <span>ASPECT</span>
               <select aria-label="Player aspect ratio" value={playerAspectRatio} onChange={(event) => setPlayerAspectRatio(event.target.value)}>
